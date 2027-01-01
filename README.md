@@ -1,0 +1,90 @@
+# dots
+
+Manage Linux symlinks with one TOML file. Each entry creates exactly one link.
+The config and filesystem are the only state.
+
+## Install
+
+Use Python 3.11 or newer. No packages are required. From this checkout, run
+the following with `~/.local/bin` on your `PATH`.
+
+```sh
+install -Dm755 dots "$HOME/.local/bin/dots"
+dots --help
+```
+
+## Configure
+
+Save `links.toml` alongside your dotfiles, for example in `~/dotfiles`.
+
+```toml
+[links]
+"nvim" = "~/.config/nvim"
+"hypr" = "~/.config/hypr"
+"kitty/kitty.conf" = "~/.config/kitty/kitty.conf"
+"zshrc" = "~/.zshrc"
+"gitconfig" = "~/.gitconfig"
+```
+
+Both paths are relative to the directory containing the resolved config file
+unless absolute or expanded with `~`. Quote keys containing dots or slashes.
+New symlinks store absolute source paths.
+
+- **Directory** — `~/.config/nvim` points to the entire `~/dotfiles/nvim`
+  directory. Creating `~/.config/nvim/init.lua` writes into that source
+  directory. The file survives unlinking.
+- **File** — `~/.config/kitty` is a real directory. Only `kitty.conf` is
+  linked. Other files there are left alone.
+
+## Commands
+
+By default, `dots` reads `./links.toml` and operates on all entries. Pass
+one or more exact source keys to select entries.
+
+```sh
+cd ~/dotfiles
+dots status
+dots link --dry-run
+dots link
+dots status nvim zshrc
+dots unlink --dry-run kitty/kitty.conf
+dots unlink kitty/kitty.conf
+
+# From anywhere
+dots --config ~/dotfiles/links.toml link nvim zshrc
+```
+
+**Unlink before changing or removing a mapping.** For example, run
+`dots unlink zshrc` while the old entry is still present. Deleting an entry
+leaves its symlink in place.
+
+## Safety and conflicts
+
+- `link` creates missing parent directories and skips correct links. A missing
+  source, existing file or directory (even empty), or different link blocks
+  the operation. Inspect and move conflicting entries yourself before retrying.
+- `unlink` skips absent destinations and removes only matching symlinks,
+  including dangling ones. Parent directories stay in place. Relative targets
+  are interpreted from the link's parent. The target path must match directly.
+  A different path to the same inode does not count.
+- Destinations must be distinct and cannot contain one another or overlap
+  any configured source tree. These checks cover the entire config, even for
+  selections. Destination parents must be real directories. Paths with `..`
+  must cross only existing, real directories before the last `..`.
+- Both commands check the entire selection before writing. A conflict blocks
+  all changes. `--dry-run` performs the same checks without writing.
+  Avoid concurrent edits while running `dots`. Linux cannot atomically check
+  a symlink target and unlink it. Changes already made are not rolled back
+  if a later filesystem operation fails.
+
+`status` reports correctly linked, not linked, conflicting file, conflicting
+directory, incorrect symlink, broken symlink, and missing source. A dangling
+link can also have a missing source.
+
+Exit codes are `0` for success (including a completed status report with
+conflicts), `1` for blocked changes or filesystem errors, and `2` for usage,
+selection, or configuration errors.
+
+## Tests
+
+Run `python3 -B -m unittest -v` from this checkout. Tests use temporary homes.

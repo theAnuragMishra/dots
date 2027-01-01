@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Manage explicit file and directory symlinks on Linux."""
+
+import argparse
+import errno
+import os
+import stat
+import sys
+import tomllib
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Link:
+    key: str
+    source: Path
+    dest: Path
+
+    def __str__(self):
+        return f"{self.key} -> {self.dest}"
+
+
+def direct_path(path):
+    """Collapse .. only across real directories, never across a symlink."""
+    parts = path.parts[1:]  # Linux treats // like /.
+    result = Path("/")
+    remaining = parts.count("..")
+    for part in parts:
+        if part == "..":
+            result = result.parent
+            remaining -= 1
+        else:
+            result /= part
+            if remaining and not stat.S_ISDIR(result.lstat().st_mode):
+                raise ValueError(f"ambiguous '..' through {result}")
+    return result
+
+
+def config_path(base, value):
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError(f"expected a nonempty path, got {value!r}")
+    expanded = os.path.expanduser(value)
+    if expanded.startswith("~"):
+        raise ValueError(f"cannot expand {value!r}")
+    return direct_path(base / expanded)
+
+
+def validate(links):
+    destinations = set()
+    sources = set()
+    for link in links:
+        if link.dest == Path("/") or link.dest in destinations:
+            raise ValueError(f"invalid or duplicate destination: {link.dest}")
+        destinations.add(link.dest)
+        # Protect both the source entry (even under an alias) and its referent.
+        source = link.source
+        sources.add(source)
+        sources.add(Path(os.path.realpath(source.parent)) / source.name)
+        sources.add(Path(os.path.realpath(source)))
+
+    for dest in destinations:
+        if destinations.intersection(dest.parents):
+            raise ValueError(f"overlapping destinations at {dest}")
+        if sources.intersection(dest.parents):
+            raise ValueError(f"destination inside a source: {dest}")
+    for source in sources:
+        if source in destinations or destinations.intersection(source.parents):
+            raise ValueError(f"destination overlaps source: {source}")
+
+
+def load(config, keys):
+    config = config.expanduser().resolve(strict=True)
+    with config.open("rb") as file:
+        data = tomllib.load(file)
+    if set(data) != {"links"} or not isinstance(data["links"], dict):
+        raise ValueError("expected a single [links] table")
+
+    links = {}
+    for key, value in data["links"].items():
+        source = config_path(config.parent, key)
+        dest = config_path(config.parent, value)
+        links[key] = Link(key, source, dest)
+    validate(links.values())
+    unknown = set(keys) - links.keys()
+    if unknown:
+        raise ValueError("unknown source: " + ", ".join(sorted(unknown)))
+    return [link for key, link in links.items() if not keys or key in keys]
+
+
+@contextmanager
+def parent(dest, create=False):
+    """Pin the parent, or the closest existing ancestor and first missing path."""
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    path = Path("/")
+    fd = os.open(path, flags)
+    try:
+        for name in dest.parent.parts[1:]:
+            path /= name
+            try:
+                child = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    yield fd, path
+                    return
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, flags, dir_fd=fd)
+            except NotADirectoryError:
+                raise ValueError(f"unsafe parent (symlink or non-directory): {path}") from None
+            os.close(fd)
+            fd = child
+        yield fd, None
+    finally:
+        os.close(fd)
+
+
+def matches(link, target):
+    # readlink returns literal text. In particular, '~' here is not $HOME.
+    try:
+        return direct_path(link.dest.parent / target) == link.source
+    except (OSError, ValueError):
+        return False
+
+
+def inspect_dest(link, fd, command):
+    name = link.dest.name
+    try:
+        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return "not linked", False
+    if stat.S_ISDIR(mode):
+        return "conflicting directory", False
+    if not stat.S_ISLNK(mode):
+        return "conflicting file", False
+
+    target = os.readlink(name, dir_fd=fd)
+    same = matches(link, target)
+    if command != "unlink":
+        try:
+            os.stat(name, dir_fd=fd)
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+            return f"broken symlink ({target})", same
+    return ("correctly linked" if same else f"incorrect symlink ({target})"), same
+
+
+def plan(link, command, dry_run=False):
+    """Return a report for read-only work, or None to queue a change."""
+    with parent(link.dest) as (fd, missing):
+        state, same = ("not linked", False) if missing else inspect_dest(link, fd, command)
+        if command != "unlink":
+            try:
+                mode = link.source.stat().st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    raise ValueError(f"unsupported source type: {link.source}")
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    problem = "source symlink loop or too many links"
+                elif error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    problem = "missing source"
+                else:
+                    raise
+                state = problem if state == "not linked" else f"{state}, {problem}"
+
+        if command == "status":
+            return state
+        if command == "link" and state == "correctly linked":
+            return "skip (already linked)"
+        if command == "unlink" and state == "not linked":
+            return "skip (not linked)"
+        if (command == "link" and state != "not linked") or (command == "unlink" and not same):
+            raise ValueError(state)
+        if not os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
+            raise ValueError(f"cannot write to {missing.parent if missing else link.dest.parent}")
+        if missing:
+            limit = os.fpathconf(fd, "PC_NAME_MAX")
+            if any(len(os.fsencode(p)) > limit for p in link.dest.relative_to(missing.parent).parts):
+                raise ValueError("destination name too long")
+        if dry_run:
+            extra = f" (create parents under {missing.parent})" if missing else ""
+            return f"would {command}{extra}"
+        return None
+
+
+def apply(link, command):
+    name = link.dest.name
+    with parent(link.dest, create=command == "link") as (fd, missing):
+        if command == "link":
+            link.source.stat()
+            os.symlink(link.source, name, dir_fd=fd)
+        else:
+            if missing or not matches(link, os.readlink(name, dir_fd=fd)):
+                raise ValueError("destination changed since preflight")
+            os.unlink(name, dir_fd=fd)
+
+
+def main():
+    options = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    options.add_argument("-c", "--config", type=Path, help="configuration file (default: ./links.toml)")
+    parser = argparse.ArgumentParser(
+        description=__doc__, parents=[options],
+        epilog="Select mappings by source key (default: all). Use link or unlink --dry-run to preview.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in [
+        ("link", "create symlinks and missing parent directories"),
+        ("unlink", "remove matching symlinks only"),
+        ("status", "show the state of each mapping"),
+    ]:
+        sub = commands.add_parser(name, help=help_text, parents=[options])
+        sub.add_argument("sources", nargs="*", help="exact source keys (default: all)")
+        if name != "status":
+            sub.add_argument("--dry-run", action="store_true", help="validate and preview changes")
+    args = parser.parse_args()
+    try:
+        links = load(getattr(args, "config", Path("links.toml")), args.sources)
+    except (ValueError, OSError, RuntimeError) as error:
+        print(f"dots: {error}", file=sys.stderr)
+        return 2
+
+    plans = []
+    failed = False
+    for link in links:
+        try:
+            plans.append((link, plan(link, args.command, getattr(args, "dry_run", False))))
+        except (OSError, ValueError) as error:
+            print(f"{link}: {error}", file=sys.stderr)
+            failed = True
+    if args.command != "status" and failed:
+        print("dots: no changes made", file=sys.stderr)
+        return 1
+
+    for link, report in plans:
+        if report is None:
+            try:
+                apply(link, args.command)
+            except (OSError, ValueError) as error:
+                print(f"{link}: {error}", file=sys.stderr)
+                return 1
+            report = args.command + "ed"
+        print(f"{link}: {report}")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
