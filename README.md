@@ -31,6 +31,8 @@ Save `links.toml` alongside your dotfiles, for example in `~/dotfiles`.
 
 Both paths are relative to the directory containing the resolved config file
 unless absolute or expanded with `~`. Quote keys containing dots or slashes.
+`~` resolves to your existing home directory, even if its path includes a
+symlink. Destination parents below it must still be real directories.
 New symlinks store absolute source paths.
 
 - **Directory** — `~/.config/nvim` points to the entire `~/dotfiles/nvim`

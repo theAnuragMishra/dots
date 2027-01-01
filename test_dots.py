@@ -32,11 +32,11 @@ class DotsTests(unittest.TestCase):
         lines = [f"{json.dumps(k)} = {json.dumps(str(v))}" for k, v in links.items()]
         self.config.write_text("[links]\n" + "\n".join(lines) + "\n")
 
-    def cli(self, *args, code=0, local=False):
+    def cli(self, *args, code=0, local=False, home=None):
         cmd = [DOTS] if local else [DOTS, "-c", self.config]
         result = subprocess.run(
             [*cmd, *args], cwd=self.repo if local else self.home,
-            env=dict(os.environ, HOME=str(self.home)), capture_output=True, text=True,
+            env=dict(os.environ, HOME=str(home or self.home)), capture_output=True, text=True,
         )
         output = result.stdout + result.stderr
         self.assertNotIn("Traceback", output)
@@ -99,6 +99,50 @@ class DotsTests(unittest.TestCase):
         self.cli("link", "--config", self.config, local=True)
         self.assertEqual(self.dest.readlink(), self.source)
         self.assertEqual((self.repo / "local").readlink(), sibling)
+
+    def test_symlink_in_home_path(self):
+        actual = self.home / "var/home/user"
+        actual.mkdir(parents=True)
+        (self.home / "home").symlink_to("var/home")
+        home = self.home / "home/user"
+        dest = actual / ".zshrc"
+        self.assertIn("would link", self.cli("link", "--dry-run", home=home))
+        self.assertFalse(dest.is_symlink())
+        self.cli("link", home=home)
+        self.assertEqual(dest.readlink(), self.source)
+        self.assertIn("correctly linked", self.cli("status", home=home))
+        self.cli("unlink", home=home)
+        self.assertFalse(dest.is_symlink())
+
+    def test_symlinked_home_for_source_and_destination(self):
+        home = self.home / "linked home"
+        home.symlink_to(self.home)
+        key = "~/my dotfiles/zshrc"
+        self.configure({key: "~/.zshrc"})
+        self.cli("link", key, home=home)
+        self.assertEqual(self.dest.readlink(), self.source)
+        self.assertIn("skip", self.cli("link", home=home))
+        self.source.unlink()
+        self.cli("unlink", home=home)
+        self.assertFalse(self.dest.is_symlink())
+        self.assertTrue(home.is_symlink())
+
+    def test_symlinked_home_keeps_parent_checks(self):
+        home = self.home / "linked home"
+        home.symlink_to(self.home)
+        (self.home / ".config").symlink_to(self.repo)
+        self.configure({"zshrc": "~/.config/other"})
+        self.assertIn("unsafe parent", self.cli("link", home=home, code=1))
+        self.assertFalse((self.repo / "other").is_symlink())
+        self.configure({"zshrc": str(home / ".zshrc")})
+        self.assertIn("unsafe parent", self.cli("link", home=home, code=1))
+        self.assertFalse(self.dest.is_symlink())
+
+    def test_dangling_home_is_not_created(self):
+        home = self.home / "linked home"
+        home.symlink_to("missing")
+        self.cli("link", home=home, code=2)
+        self.assertFalse((self.home / "missing").exists())
 
     def test_dry_run(self):
         self.configure({"zshrc": "~/new/parent/file"})
