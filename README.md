@@ -74,8 +74,10 @@ leaves its symlink in place.
 - Both commands check the entire selection before writing. A conflict blocks
   all changes. `--dry-run` performs the same checks without writing.
   Avoid concurrent edits while running `dots`. Linux cannot atomically check
-  a symlink target and unlink it. Changes already made are not rolled back
-  if a later filesystem operation fails.
+  a symlink target and unlink it.
+- If a write fails, `dots` stops and reports how many planned symlink changes
+  succeeded. Completed changes and any new parent directories stay in place.
+  Fix the error and rerun the same command. It skips completed mappings.
 
 `status` reports correctly linked, not linked, conflicting file, conflicting
 directory, incorrect symlink, broken symlink, and missing source. A dangling

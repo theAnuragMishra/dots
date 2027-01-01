@@ -232,13 +232,22 @@ def main():
         print("dots: no changes made", file=sys.stderr)
         return 1
 
+    completed = 0
     for link, report in plans:
         if report is None:
             try:
                 apply(link, args.command)
             except (OSError, ValueError) as error:
+                total = sum(result is None for _, result in plans)
                 print(f"{link}: {error}", file=sys.stderr)
+                print(
+                    f"dots: {args.command} failed during apply "
+                    f"({completed}/{total} symlink changes completed).\n"
+                    "Any changes remain in place. Fix the error and rerun the same command.",
+                    file=sys.stderr,
+                )
                 return 1
+            completed += 1
             report = args.command + "ed"
         print(f"{link}: {report}")
     return int(failed)

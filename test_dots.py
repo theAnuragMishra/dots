@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -5,6 +7,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import DEFAULT, patch
 
 
 DOTS = Path(__file__).resolve().with_name("dots")
@@ -128,6 +131,7 @@ class DotsTests(unittest.TestCase):
             for flags in (["--dry-run"], []):
                 errors = self.cli(command, *flags, code=1)
                 self.assertIn("no changes", errors)
+                self.assertNotIn("failed during apply", errors)
                 self.assertIn("conflicting file", errors)
                 self.assertIn("conflicting directory", errors)
                 self.assertIn("unrelated", errors)
@@ -301,6 +305,38 @@ class DotsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dots["apply"](link, "unlink")
         self.assertEqual(os.readlink(self.dest), "unrelated")
+
+    def test_partial_apply_and_retry(self):
+        dots = runpy.run_path(str(DOTS))
+        keys = ["skip", "first", "second", "third"]
+        for key in keys:
+            (self.repo / key).touch()
+        self.configure({key: self.home / key for key in keys})
+
+        for command, syscall in (("link", "symlink"), ("unlink", "unlink")):
+            with self.subTest(command=command):
+                self.cli("unlink")
+                self.cli("link", *(["skip"] if command == "link" else keys[1:]))
+                errors = StringIO()
+                with (
+                    patch("sys.argv", ["dots", "-c", str(self.config), command]),
+                    patch.object(os, syscall, wraps=getattr(os, syscall),
+                                 side_effect=[DEFAULT, PermissionError("write denied")]),
+                    redirect_stdout(StringIO()), redirect_stderr(errors),
+                ):
+                    self.assertEqual(dots["main"](), 1)
+                message = errors.getvalue()
+                self.assertIn("second ->", message)
+                self.assertIn("write denied", message)
+                self.assertIn(f"{command} failed during apply", message)
+                self.assertIn("1/3 symlink changes completed", message)
+                self.assertIn("rerun the same command", message)
+                self.assertEqual((self.home / "first").is_symlink(), command == "link")
+                for key in ("second", "third"):
+                    self.assertEqual((self.home / key).is_symlink(), command == "unlink")
+                self.cli(command)
+                for key in keys:
+                    self.assertEqual((self.home / key).is_symlink(), command == "link")
 
     def test_parent_swapped_before_apply(self):
         dots = runpy.run_path(str(DOTS))
