@@ -274,6 +274,47 @@ class DotsTests(unittest.TestCase):
         self.cli("unlink", "zshrc", code=2)
         self.assertEqual(self.dest.readlink(), self.source)
 
+    def test_source_chain_crosses_managed_symlink(self):
+        self.dest.symlink_to(self.source)
+        (self.repo / "hop").symlink_to("../.zshrc")
+        alias = self.repo / "alias"
+        alias.symlink_to("hop")
+        copy = self.home / "copy"
+        copy.symlink_to(alias)
+        self.configure({"alias": "~/copy", "zshrc": "~/.zshrc"})
+        for args in (("link", "alias"), ("unlink", "--dry-run", "zshrc"),
+                     ("unlink", "zshrc"), ("unlink",)):
+            error = self.cli(*args, code=2)
+            self.assertIn("alias", error)
+            self.assertIn(str(self.dest), error)
+            self.assertEqual(copy.read_text(), "original")
+            self.assertEqual(self.dest.readlink(), self.source)
+
+    def test_source_chain_crosses_managed_directory(self):
+        folder = self.repo / "folder"
+        folder.mkdir()
+        (folder / "file").touch()
+        managed = self.home / "managed"
+        managed.symlink_to(folder)
+        (self.repo / "bridge").symlink_to(managed)
+        (self.repo / "alias").symlink_to("bridge/file")
+        self.configure({"folder": "~/managed", "alias": "~/copy"})
+        self.cli("unlink", "folder", code=2)
+        self.assertEqual(managed.readlink(), folder)
+        self.assertFalse((self.home / "copy").is_symlink())
+
+    def test_independent_source_chain_is_allowed(self):
+        (self.repo / "hop").symlink_to(self.source)
+        alias = self.repo / "alias"
+        alias.symlink_to("hop")
+        self.configure({"alias": "~/copy", "zshrc": "~/.zshrc"})
+        self.cli("link")
+        self.cli("unlink", "zshrc")
+        self.assertEqual((self.home / "copy").readlink(), alias)
+        self.assertEqual((self.home / "copy").read_text(), "original")
+        self.cli("unlink")
+        self.assertEqual(alias.read_text(), "original")
+
     def test_oversized_name_blocks_batch(self):
         size = os.pathconf(self.home, "PC_NAME_MAX")
         (self.repo / "bad").touch()

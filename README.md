@@ -69,8 +69,10 @@ leaves its symlink in place.
   A different path to the same inode does not count. A symlink target ending
   in `/` or `/.` matches only if the source can be verified as a directory.
 - Destinations must be distinct and cannot contain one another or overlap
-  any configured source tree. These checks cover the entire config, even for
-  selections. Destination parents must be real directories. Paths with `..`
+  any configured source tree. A source may be a symlink, but its path must
+  never pass through a managed destination, even indirectly. These checks
+  cover the entire config, even for selections.
+- Destination parents must be real directories. Paths with `..`
   must cross only existing, real directories before the last `..`.
 - Both commands check the entire selection before writing. A conflict blocks
   all changes. `--dry-run` performs the same checks without writing.

@@ -47,18 +47,43 @@ def config_path(base, value):
     return direct_path(base / expanded)
 
 
+def source_paths(source, destinations):
+    """Check each component before following it, including symlinks in parents."""
+    yield source
+    path = Path("/")
+    pending = list(reversed(source.parts))
+    hops = 0
+    while pending:
+        part = pending.pop()
+        if part in ("/", "//"):
+            path = Path("/")
+        elif part == "..":
+            path = path.parent
+        else:
+            path /= part
+            if path in destinations:
+                raise ValueError(f"source {source} depends on managed destination {path}")
+            if path.is_symlink():
+                yield path
+                if hops == 40:
+                    # Linux stops here. Preflight reports ELOOP for this source.
+                    return
+                hops += 1
+                pending.extend(reversed(path.readlink().parts))
+                path = path.parent
+    yield path
+
+
 def validate(links):
     destinations = set()
-    sources = set()
     for link in links:
         if link.dest == Path("/") or link.dest in destinations:
             raise ValueError(f"invalid or duplicate destination: {link.dest}")
         destinations.add(link.dest)
-        # Protect both the source entry (even under an alias) and its referent.
-        source = link.source
-        sources.add(source)
-        sources.add(Path(os.path.realpath(source.parent)) / source.name)
-        sources.add(Path(os.path.realpath(source)))
+
+    sources = set()
+    for link in links:
+        sources.update(source_paths(link.source, destinations))
 
     for dest in destinations:
         if destinations.intersection(dest.parents):
