@@ -1,15 +1,18 @@
 # dots
 
-Manage Linux symlinks with one TOML file. Each entry creates exactly one link.
+Manage symlinks on Linux and macOS with one TOML file. Each entry creates one link.
 The config and filesystem are the only state.
 
 ## Install
 
 Use Python 3.11 or newer. No packages are required. From this checkout, run
-the following with `~/.local/bin` on your `PATH`.
+the following with `~/.local/bin` on your `PATH`. The test suite runs in
+temporary directories.
 
 ```sh
-install -Dm755 dots "$HOME/.local/bin/dots"
+python3 -B -m unittest
+mkdir -p "$HOME/.local/bin"
+install -m 755 dots "$HOME/.local/bin/dots"
 dots --help
 ```
 
@@ -72,12 +75,16 @@ leaves its symlink in place.
   any configured source tree. A source may be a symlink, but its path must
   never pass through a managed destination, even indirectly. These checks
   cover the entire config, even for selections.
+- On macOS, overlap checks ignore case and equivalent Unicode spellings,
+  even on case-sensitive volumes. Unlinking still requires the exact target
+  path after resolving relative components.
 - Destination parents must be real directories. Paths with `..`
-  must cross only existing, real directories before the last `..`.
+  must cross only existing, real directories before the last `..`. On macOS,
+  `dots` also needs read access to each destination parent.
 - Both commands check the entire selection before writing. A conflict blocks
   all changes. `--dry-run` performs the same checks without writing.
-  Avoid concurrent edits while running `dots`. Linux cannot atomically check
-  a symlink target and unlink it.
+  Avoid replacing destination entries while `dots` runs. Checking the
+  symlink target and removing the link are separate operations.
 - If a write fails, `dots` stops and reports how many planned symlink changes
   succeeded. Completed changes and any new parent directories stay in place.
   Fix the error and rerun the same command. It skips completed mappings.

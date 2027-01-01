@@ -1,4 +1,5 @@
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 from io import StringIO
 import json
 import os
@@ -254,6 +255,46 @@ class DotsTests(unittest.TestCase):
                 self.configure(links)
                 self.cli("link", "zshrc", code=2)
                 self.assertFalse((self.home / "a").exists())
+
+    def test_macos_rejects_ambiguous_paths(self):
+        dots = runpy.run_path(str(DOTS))
+        (self.repo / "alias").symlink_to("../MANAGED")
+        for links in (
+            {"zshrc": "../File", "other": "../file"},
+            {"zshrc": "../café", "other": "../cafe\u0301"},
+            {"zshrc": "../Dir", "other": "../dir/nested"},
+            {"nvim": "NVIM/inside"},
+            {"zshrc": "../managed", "alias": "../copy"},
+        ):
+            with self.subTest(links=links), patch("sys.platform", "darwin"):
+                self.configure(links)
+                with self.assertRaises(ValueError):
+                    dots["load"](self.config, [])
+
+    def test_macos_unlink_still_requires_exact_target(self):
+        dots = runpy.run_path(str(DOTS))
+        link = dots["Link"]("zshrc", self.source, self.dest)
+        self.dest.symlink_to(self.repo / "ZSHRC")
+        with patch("sys.platform", "darwin"):
+            with self.assertRaisesRegex(ValueError, "incorrect symlink"):
+                dots["plan"](link, "unlink")
+        self.assertTrue(self.dest.is_symlink())
+
+    def test_parent_open_rejects_eloop(self):
+        dots = runpy.run_path(str(DOTS))
+        real_open = os.open
+
+        def open_dir(name, flags, **kwargs):
+            if name == "blocked":
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                self.assertTrue(flags & os.O_DIRECTORY)
+                raise OSError(errno.ELOOP, "symlink")
+            return real_open(name, flags, **kwargs)
+
+        link = dots["Link"]("zshrc", self.source, self.home / "blocked/file")
+        with patch.object(os, "open", open_dir):
+            with self.assertRaisesRegex(ValueError, "unsafe parent"):
+                dots["plan"](link, "link")
 
     def test_directory_loops_and_aliases(self):
         a, b = self.repo / "a", self.repo / "b"
