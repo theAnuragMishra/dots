@@ -118,7 +118,10 @@ def parent(dest, create=False):
 def matches(link, target):
     # readlink returns literal text. In particular, '~' here is not $HOME.
     try:
-        return direct_path(link.dest.parent / target) == link.source
+        if direct_path(link.dest.parent / target) != link.source:
+            return False
+        # Path drops these suffixes, but Linux requires a directory for either.
+        return not target.endswith(("/", "/.")) or link.source.is_dir()
     except (OSError, ValueError):
         return False
 

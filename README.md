@@ -66,7 +66,8 @@ leaves its symlink in place.
 - `unlink` skips absent destinations and removes only matching symlinks,
   including dangling ones. Parent directories stay in place. Relative targets
   are interpreted from the link's parent. The target path must match directly.
-  A different path to the same inode does not count.
+  A different path to the same inode does not count. A symlink target ending
+  in `/` or `/.` matches only if the source can be verified as a directory.
 - Destinations must be distinct and cannot contain one another or overlap
   any configured source tree. These checks cover the entire config, even for
   selections. Destination parents must be real directories. Paths with `..`

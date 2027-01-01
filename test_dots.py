@@ -176,6 +176,33 @@ class DotsTests(unittest.TestCase):
             self.cli("unlink")
             self.assertFalse(dest.is_symlink())
 
+    def test_directory_suffix_on_file_target(self):
+        for target in (f"{self.source}/", "my dotfiles/zshrc//", "my dotfiles/zshrc/."):
+            with self.subTest(target=target):
+                self.dest.unlink(missing_ok=True)
+                os.symlink(target, self.dest)
+                self.assertIn("broken symlink", self.cli("status"))
+                self.cli("link", code=1)
+                self.cli("unlink", "--dry-run", code=1)
+                self.cli("unlink", code=1)
+                self.assertEqual(os.readlink(self.dest), target)
+
+    def test_directory_suffix_requires_known_directory(self):
+        directory = self.repo / "nvim"
+        directory.mkdir()
+        self.configure({"nvim": "~/.zshrc"})
+        target = "my dotfiles/nvim/"
+        os.symlink(target, self.dest)
+        self.assertIn("correctly linked", self.cli("status"))
+        self.assertIn("skip", self.cli("link"))
+        directory.rmdir()
+        self.cli("unlink", code=1)
+        self.assertEqual(os.readlink(self.dest), target)
+        directory.mkdir()
+        self.cli("unlink")
+        self.assertFalse(self.dest.is_symlink())
+        self.assertTrue(directory.is_dir())
+
     def test_different_target_even_if_same_inode(self):
         alias = self.home / "alias"
         alias.hardlink_to(self.source)
