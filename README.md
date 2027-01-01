@@ -75,6 +75,8 @@ leaves its symlink in place.
   any configured source tree. A source may be a symlink, but its path must
   never pass through a managed destination, even indirectly. These checks
   cover the entire config, even for selections.
+- A single path lookup can follow up to 40 symlinks on Linux or 32 on macOS.
+  `link` counts the new symlink as one hop during preflight.
 - On macOS, overlap checks ignore case and equivalent Unicode spellings,
   even on case-sensitive volumes. Unlinking still requires the exact target
   path after resolving relative components.

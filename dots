@@ -9,7 +9,7 @@ import sys
 import tomllib
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -21,6 +21,7 @@ class Link:
     key: str
     source: Path
     dest: Path
+    source_hops: int = 0
 
     def __str__(self):
         return f"{self.key} -> {self.dest}"
@@ -58,9 +59,9 @@ def overlap_key(path):
     return path
 
 
-def source_paths(source, destinations):
-    """Check each component before following it, including symlinks in parents."""
-    yield source
+def trace_source(source, destinations):
+    """Collect protected paths and count every symlink followed, even repeats."""
+    paths = {source}
     path = Path("/")
     pending = list(reversed(source.parts))
     hops = 0
@@ -75,14 +76,15 @@ def source_paths(source, destinations):
             if overlap_key(path) in destinations:
                 raise ValueError(f"source {source} depends on managed destination {path}")
             if path.is_symlink():
-                yield path
+                paths.add(path)
                 if hops == MAX_SYMLINKS:
                     # Preflight reports ELOOP for this source.
-                    return
+                    break
                 hops += 1
                 pending.extend(reversed(path.readlink().parts))
                 path = path.parent
-    yield path
+    paths.add(path)
+    return paths, hops
 
 
 def validate(links):
@@ -94,8 +96,11 @@ def validate(links):
         destinations.add(key)
 
     sources = set()
+    checked = []
     for link in links:
-        for source in source_paths(link.source, destinations):
+        paths, hops = trace_source(link.source, destinations)
+        checked.append(replace(link, source_hops=hops))
+        for source in paths:
             key = overlap_key(source)
             if key in destinations or destinations.intersection(key.parents):
                 raise ValueError(f"destination overlaps source: {source}")
@@ -107,6 +112,7 @@ def validate(links):
             raise ValueError(f"overlapping destinations at {link.dest}")
         if sources.intersection(parents):
             raise ValueError(f"destination inside a source: {link.dest}")
+    return checked
 
 
 def load(config, keys):
@@ -121,11 +127,11 @@ def load(config, keys):
         source = config_path(config.parent, key)
         dest = config_path(config.parent, value)
         links[key] = Link(key, source, dest)
-    validate(links.values())
+    checked = validate(links.values())
     unknown = set(keys) - links.keys()
     if unknown:
         raise ValueError("unknown source: " + ", ".join(sorted(unknown)))
-    return [link for key, link in links.items() if not keys or key in keys]
+    return [link for link in checked if not keys or link.key in keys]
 
 
 @contextmanager
@@ -216,6 +222,8 @@ def plan(link, command, dry_run=False):
             return "skip (not linked)"
         if (command == "link" and state != "not linked") or (command == "unlink" and not same):
             raise ValueError(state)
+        if command == "link" and link.source_hops + 1 > MAX_SYMLINKS:
+            raise ValueError(f"new link would exceed the symlink limit of {MAX_SYMLINKS} hops")
         if not os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
             raise ValueError(f"cannot write to {missing.parent if missing else link.dest.parent}")
         if missing:

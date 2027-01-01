@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
@@ -380,6 +381,35 @@ class DotsTests(unittest.TestCase):
         self.configure({})
         self.cli("unlink")
         self.assertEqual(self.dest.readlink(), self.source)
+
+    def test_new_link_counts_toward_symlink_limit(self):
+        limit = 32 if sys.platform == "darwin" else 40
+        for i in range(1, limit + 1):
+            (self.repo / f"hop{i}").symlink_to(f"hop{i - 1}" if i > 1 else "zshrc")
+        allowed = f"hop{limit - 1}"
+        too_deep = f"hop{limit}"
+        self.configure({allowed: "~/new/ok", too_deep: "~/.zshrc"})
+
+        for flags in (["--dry-run"], []):
+            output = self.cli("link", *flags, code=1)
+            self.assertIn("symlink limit", output)
+            self.assertIn("no changes made", output)
+            self.assertFalse((self.home / "new").exists())
+            self.assertFalse(self.dest.is_symlink())
+
+        self.cli("link", allowed)
+        self.assertEqual((self.home / "new/ok").read_text(), "original")
+        self.dest.symlink_to(self.repo / too_deep)
+        self.cli("unlink")
+        self.assertFalse(self.dest.is_symlink())
+        self.assertTrue((self.repo / too_deep).is_symlink())
+
+    def test_repeated_parent_symlink_counts_each_hop(self):
+        limit = 32 if sys.platform == "darwin" else 40
+        (self.repo / "here").symlink_to(".")
+        self.configure({"here/" * limit + "zshrc": "~/.zshrc"})
+        self.assertIn("symlink limit", self.cli("link", code=1))
+        self.assertFalse(self.dest.is_symlink())
 
     def test_symlink_loops(self):
         self.dest.symlink_to(self.dest)
